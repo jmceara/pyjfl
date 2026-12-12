@@ -17,7 +17,14 @@ from __future__ import annotations
 
 from .decode import flags_to_bitmap
 from .frames import build_frame
-from .models import EVENTS_PER_PAGE, WIRELESS_PER_PAGE, AuthFunc, Cmd
+from .models import (
+    EVENTS_PER_PAGE,
+    PANIC_LOCATION_LENGTH,
+    WIRELESS_PER_PAGE,
+    AuthFunc,
+    Cmd,
+    PanicType,
+)
 from .programming import MAX_READ
 
 FENCE_PARTITION = 0x63
@@ -176,6 +183,30 @@ def build_pgm_on(seq: int, pgm: int) -> bytes:
 def build_pgm_off(seq: int, pgm: int) -> bytes:
     """Switch a PGM off. Captured: `7B 06 49 51 02 67`. See the warning on `build_pgm_on`."""
     return build_frame(seq, Cmd.PGM_OFF, bytes([pgm]))
+
+
+def build_panic(seq: int, kind: PanicType, location: str = "") -> bytes:
+    """Trigger a panic, exactly as the JFL mobile app does: `7B 22 SEQ 5E TYPE LOCATION[28] K`.
+
+    Recovered from the app (`PanicMessageRequestFactory`, bus protocol). `location` is the app's
+    `"lat,lng"` GPS text; it is optional and is sent as zeros when empty, which is what the app
+    itself sends without a fix. **`PanicType.AUDIBLE` sounds the siren** on the reference panel and
+    every type reports a real Contact ID panic to whoever monitors the panel.
+    """
+    raw = location.encode("ascii")
+    if len(raw) > PANIC_LOCATION_LENGTH:
+        raise ValueError(f"location is {len(raw)} bytes, at most {PANIC_LOCATION_LENGTH} fit")
+    payload = bytes([PanicType(kind)]) + raw.ljust(PANIC_LOCATION_LENGTH, b"\x00")
+    return build_frame(seq, Cmd.PANIC, payload)
+
+
+def build_stop_panic(seq: int) -> bytes:
+    """Stop the siren and end a panic — the app's *parar sirene*: `7B 05 SEQ 5F K`.
+
+    Recovered from the app (`StopPanicMessageRequestFactory`). The app sends the bare command byte
+    with no payload; the status byte `PA_SIR` (offset 120) returns to `0x00` once it takes effect.
+    """
+    return build_frame(seq, Cmd.STOP_PANIC)
 
 
 def build_bypass_bitmap(seq: int, zones: frozenset[int] | set[int]) -> bytes:

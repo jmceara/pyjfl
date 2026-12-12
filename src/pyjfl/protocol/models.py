@@ -66,10 +66,45 @@ class Cmd(IntEnum):
     decoded on 2026-08-09 — see `docs/protocol/event-buffer.md`."""
 
     READ_WIRELESS = 0x59
+    PANIC = 0x5E
+    """Panic from the app: `7B 22 SEQ 5E TYPE LOCATION[28] K`. Recovered from the JFL Active mobile
+    app (`br.virtus.jfl.amiot`, `PanicMessageRequestFactory`). Not sent by any ActiveNet version."""
+
+    STOP_PANIC = 0x5F
+    """Stop the siren / end a panic: `7B 05 SEQ 5F K`.
+    Same source (`StopPanicMessageRequestFactory`)."""
+
     MONITOR_STATUS = 0x93
     ROUTING_ENVELOPE = 0xAF
     """**Not a panel command.** ActiveNet's internal web-UI-to-server envelope; a panel never sees
     it. Recognised only so a capture can be read. See `docs/protocol/programming.md`."""
+
+
+@unique
+class PanicType(IntEnum):
+    """The `TYPE` byte of `Cmd.PANIC` — the four buttons of the JFL mobile app.
+
+    Codes from the app's own `PanicType` enum. What each one does on a real panel was observed on an
+    Active 32 Duo, firmware 7.60 (`docs/protocol/observed-frames.md`), and is a **programming**
+    choice, not a property of the code: on that panel only `AUDIBLE` sounded the siren.
+    """
+
+    SILENT = 0x01
+    """*Pânico* — Contact ID `1120`. Silent on the reference panel."""
+
+    AUDIBLE = 0x02
+    """*Pânico audível* — Contact ID `1123`. Sounds the siren; end it with `Cmd.STOP_PANIC`."""
+
+    MEDICAL = 0x03
+    """*Emergência médica* — Contact ID `1100`."""
+
+    FIRE = 0x04
+    """*Incêndio* — Contact ID `1110`."""
+
+
+PANIC_LOCATION_LENGTH: Final = 28
+"""Bytes reserved for the app's GPS position (`"lat,lng"` in ASCII) in a `Cmd.PANIC` frame. The app
+sends zeros when it has no fix, so zeros are what a client without a position sends."""
 
 
 FENCE_PARTITION: Final = 0x63

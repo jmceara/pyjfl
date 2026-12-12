@@ -266,3 +266,49 @@ def test_peek_does_not_consume() -> None:
 def test_every_builder_emits_a_valid_frame(builder: Callable[[], bytes]) -> None:
     """Length byte, checksum and structure — a builder that produces junk must fail here."""
     assert is_valid(builder())
+
+
+# --- panic (recovered from the JFL mobile app, br.virtus.jfl.amiot) ----------------------------
+
+
+def test_build_panic_audible_layout() -> None:
+    from pyjfl.protocol import PANIC_LOCATION_LENGTH, Cmd, PanicType, build_panic, xor_all
+
+    frame = build_panic(0x10, PanicType.AUDIBLE)
+    assert len(frame) == 34
+    assert frame[:5] == bytes([0x7B, 0x22, 0x10, Cmd.PANIC, 0x02])
+    assert frame[5 : 5 + PANIC_LOCATION_LENGTH] == bytes(PANIC_LOCATION_LENGTH)
+    assert xor_all(frame) == 0
+
+
+def test_build_panic_carries_location_text() -> None:
+    from pyjfl.protocol import PanicType, build_panic
+
+    frame = build_panic(1, PanicType.FIRE, "-23.5,-46.6")
+    assert frame[4] == 0x04
+    assert frame[5:16] == b"-23.5,-46.6"
+    assert frame[16:33] == bytes(17)
+
+
+def test_build_panic_rejects_long_location() -> None:
+    import pytest
+
+    from pyjfl.protocol import PanicType, build_panic
+
+    with pytest.raises(ValueError):
+        build_panic(1, PanicType.SILENT, "x" * 29)
+
+
+def test_build_stop_panic() -> None:
+    from pyjfl.protocol import build_stop_panic, xor_all
+
+    frame = build_stop_panic(0x22)
+    assert frame[:4] == bytes([0x7B, 0x05, 0x22, 0x5F])
+    assert len(frame) == 5
+    assert xor_all(frame) == 0
+
+
+def test_panic_type_codes_match_the_app() -> None:
+    from pyjfl.protocol import PanicType
+
+    assert [int(kind) for kind in PanicType] == [1, 2, 3, 4]
