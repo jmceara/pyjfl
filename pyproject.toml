@@ -1,6 +1,6 @@
 [project]
 name = "pyjfl"
-version = "0.4.0"
+version = "0.5.0"
 description = "Asynchronous client for JFL Active alarm panels — frame codec and TCP listener"
 readme = "README.md"
 requires-python = ">=3.13"

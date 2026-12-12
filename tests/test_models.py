@@ -219,3 +219,42 @@ def test_problem_flags_are_flat_bit_indices() -> None:
     assert ProblemFlag.ETHERNET == 8
     assert ProblemFlag.AC_MAINS == 15
     assert ProblemFlag.SIM_CARD == 31
+
+
+# --- PA_SIR is the active panic, not the siren (capture 2026-08-08, firmware 7.60) -------------
+
+
+from pyjfl.protocol import PanelStatus, PanicType  # noqa: E402
+
+
+def _status(**fields: object) -> PanelStatus:
+    """A status frame with the three required fields filled with neutral values."""
+    return PanelStatus(programming_checksum=b"", battery_volts=13.0, pgm=0, **fields)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("pa_sir", "panic", "silent", "sounding"),
+    [
+        (0x00, None, False, False),
+        (0x11, PanicType.SILENT, True, False),
+        (0x13, PanicType.MEDICAL, True, False),
+        (0x14, PanicType.FIRE, True, False),
+        (0x02, PanicType.AUDIBLE, False, True),
+    ],
+)
+def test_pa_sir_decodes_the_captured_values(
+    pa_sir: int, panic: PanicType | None, silent: bool, sounding: bool
+) -> None:
+    status = _status(siren=pa_sir, partitions=(PartitionState(0x01),))
+    assert status.active_panic == panic
+    assert status.panic_silent is silent
+    assert status.siren_sounding is sounding
+
+
+def test_a_zone_alarm_sounds_the_siren_with_pa_sir_at_zero() -> None:
+    """16:41:29 in the capture: event 1130, PART[0] = 0x82, PA_SIR = 0x00, siren sounding."""
+    assert _status(siren=0x00, partitions=(PartitionState(0x82),)).siren_sounding
+
+
+def test_a_fence_alarm_sounds_the_siren() -> None:
+    assert _status(fence=FenceState(0x82)).siren_sounding

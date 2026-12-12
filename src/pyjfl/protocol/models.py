@@ -261,6 +261,8 @@ def spec_for(model_byte: int) -> ModelSpec:
 # ---------------------------------------------------------------------------------------------
 
 _ALARM_BIT: Final = 0x80
+_PANIC_TYPE_MASK: Final = 0x0F
+_PANIC_SILENT_BIT: Final = 0x10
 """Bit 7 flags "in alarm" in both `PART[i]` and `ELET`. Mask it off to read the arm state."""
 
 
@@ -727,13 +729,43 @@ class PanelStatus:
     """`P-PGM2` at offset 118: PGMs 9-16."""
 
     siren: int = 0
-    """`PA_SIR` at offset 120. Documented as reserved; it is not — it tracks the siren."""
+    """`PA_SIR` at offset 120, raw. Documented as reserved; it is **the active panic**, not the
+    siren: the low nibble is the `PanicType` and bit `0x10` marks a silent one. Captured on an
+    Active 32 Duo, firmware 7.60: `0x11` panic, `0x13` medical, `0x14` fire (all silent), `0x02`
+    audible panic, `0x00` none. Use `active_panic`, `panic_silent` and `siren_sounding`.
+    """
 
     updating: bool = False
     """`ATUALIZ`: the panel is busy updating and its other bytes may be stale."""
 
     clock: str = ""
     seq: int = 0
+
+    @property
+    def active_panic(self) -> PanicType | None:
+        """The panic the panel is running now, from `PA_SIR`, or `None`."""
+        try:
+            return PanicType(self.siren & _PANIC_TYPE_MASK) if self.siren else None
+        except ValueError:
+            return None
+
+    @property
+    def panic_silent(self) -> bool:
+        """True when the active panic is a silent one (`PA_SIR` bit `0x10`)."""
+        return bool(self.siren & _PANIC_SILENT_BIT)
+
+    @property
+    def siren_sounding(self) -> bool:
+        """Whether the siren is actually sounding.
+
+        Either an audible panic is running (`PA_SIR` non-zero **without** the silent bit), or a
+        partition or the fence is in alarm (bit 7 of `PART[i]`/`ELET`, which the specification
+        documents as "sirene tocando"). A silent panic sets `PA_SIR` but sounds nothing, and a zone
+        alarm sounds the siren while leaving `PA_SIR` at zero — both captured on hardware.
+        """
+        if self.siren and not self.panic_silent:
+            return True
+        return self.fence.triggered or any(part.triggered for part in self.partitions)
 
     def pgm_on(self, number: int) -> bool:
         """Return whether PGM *number* (1-16) is on."""
