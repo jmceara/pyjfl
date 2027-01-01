@@ -775,8 +775,31 @@ def parse_zones(data: bytes, address: int) -> list[ZoneRecord]:
     ]
 
 
-def parse_partitions(data: bytes, address: int) -> list[PartitionRecord]:
-    """Return every complete partition name inside *data*."""
+_ACTIVE_32_DUO: Final = 0xA0
+_FULL32_DELAYS_BASE: Final = 0x0090
+"""Live address on Active Full 32 firmware 800, inside the Duo's fourth name.
+
+Two labelled reads matched the four delays in order. Only the second entry and
+exit fields changed in the captured blocks, at offsets one and three. The read
+ended immediately after them, so there is no evidence for adjacent fields.
+"""
+
+
+def _has_full32_delays(model_byte: int | None, firmware: str | None) -> bool:
+    """Limit the observed layout to the exact model and wire firmware string."""
+    return model_byte == 0xA6 and firmware == "800"
+
+
+def parse_partitions(
+    data: bytes,
+    address: int,
+    *,
+    model_byte: int | None = _ACTIVE_32_DUO,
+    firmware: str | None = None,
+) -> list[PartitionRecord]:
+    """Return complete names, excluding the record overlapping verified Full 32 delays."""
+    if _has_full32_delays(model_byte, firmware):
+        data = data[: max(0, _FULL32_DELAYS_BASE - address)]
     return [
         PartitionRecord(number, decode_name(raw))
         for number in range(1, MAX_PARTITIONS + 1)
@@ -872,8 +895,6 @@ def parse_holidays(data: bytes, address: int) -> list[HolidayRecord]:
 # ---------------------------------------------------------------------------------------------
 
 
-_ACTIVE_32_DUO: Final = 0xA0
-
 TIMERS_BASE: Final = 0x0120
 """The Active 32 Duo's eight delay bytes followed by the autotest byte.
 
@@ -900,7 +921,8 @@ class TimerSettings:
     the autotest interval carries its unit in a bit. Reading them all as one unit produces plausible
     numbers that are wrong by a factor of sixty.
 
-    `None` means the timer is disabled — the panel writes `0xFF`, which is not "255 seconds".
+    `None` means disabled or unverified for this model. The autotest unit is meaningful
+    only when the interval is present.
     """
 
     entry_1_seconds: int | None
@@ -922,35 +944,47 @@ def _timer(raw: int) -> int | None:
 
 
 def parse_timers(
-    data: bytes, address: int, *, model_byte: int | None = _ACTIVE_32_DUO
+    data: bytes,
+    address: int,
+    *,
+    model_byte: int | None = _ACTIVE_32_DUO,
+    firmware: str | None = None,
 ) -> TimerSettings | None:
-    """Decode the nine timer bytes at `TIMERS_BASE`. `None` if *data* does not cover them.
+    """Decode verified fields when *data* covers the model's live address range.
 
-    Pass the connection's model byte, or explicit `None` if unknown. Only the Active 32 Duo
-    layout is verified. Omitting the keyword preserves the original Duo decoder.
+    Supply the connection's model byte and firmware. For Active Full 32 firmware 800
+    use the partition-name read. Pass an explicit `None` for an unknown model.
+    Omitting both keywords preserves the original Duo decoder at `TIMERS_BASE`.
 
     Byte-for-byte confirmations, each from the value the operator typed into ActiveNet:
     `0x0120` entry 1 (45 s), `0x0121` entry 2 (90 s), `0x0122` exit 1 (55 s), `0x0123` exit 2
     (unchanged, 120 s), `0x0124` open door (7 min), `0x0125` smart zone (30 s), `0x0126` mains loss
     (2 min), `0x0127` line loss (unchanged), `0x0128` autotest (value + unit bit).
     """
-    if model_byte != _ACTIVE_32_DUO:
+    if _has_full32_delays(model_byte, firmware):
+        base, size = _FULL32_DELAYS_BASE, 4
+    elif model_byte == _ACTIVE_32_DUO:
+        base, size = TIMERS_BASE, 9
+    else:
         return None
-    offset = TIMERS_BASE - address
-    if offset < 0 or offset + 9 > len(data):
+    offset = base - address
+    if offset < 0 or offset + size > len(data):
         return None
-    block = data[offset : offset + 9]
+    block = data[offset : offset + size]
+    # Only the Duo has a verified contiguous tail, including the autotest unit.
+    tail = block[4:]
+    autotest = _timer(tail[4]) if tail else None
     return TimerSettings(
         entry_1_seconds=_timer(block[0]),
         entry_2_seconds=_timer(block[1]),
         exit_1_seconds=_timer(block[2]),
         exit_2_seconds=_timer(block[3]),
-        open_door_minutes=_timer(block[4]),
-        smart_zone_seconds=_timer(block[5]),
-        ac_loss_minutes=_timer(block[6]),
-        line_loss_minutes=_timer(block[7]),
-        autotest_interval=None if block[8] == 0xFF else block[8] & ~AUTOTEST_UNIT_MASK,
-        autotest_in_minutes=bool(block[8] != 0xFF and block[8] & AUTOTEST_UNIT_MASK),
+        open_door_minutes=_timer(tail[0]) if tail else None,
+        smart_zone_seconds=_timer(tail[1]) if tail else None,
+        ac_loss_minutes=_timer(tail[2]) if tail else None,
+        line_loss_minutes=_timer(tail[3]) if tail else None,
+        autotest_interval=None if autotest is None else autotest & ~AUTOTEST_UNIT_MASK,
+        autotest_in_minutes=bool(autotest is not None and autotest & AUTOTEST_UNIT_MASK),
     )
 
 

@@ -53,10 +53,16 @@ asyncio.run(main())
 | **Programming** | Reads the panel's whole configuration space (`0x44`): zone and partition names and types, users and their permissions, PGM functions, timers, holidays, schedules |
 | **Wireless** | The radio inventory (`0x59`): detector model, firmware, signal quality, low battery |
 
-Only the Active 32 Duo has a verified live timer layout. Pass `model_byte=info.model_byte`
-(from `ConnectionInfo`) to `plan_region`, `parse_timers` and `parse_auto_arm_time`. For other
-models or explicit `None`, the timer region yields no requests and both decoders return
-`None`. Omitting the keyword retains the original Duo behavior.
+Pass `model_byte=info.model_byte` from `ConnectionInfo` to `plan_region` and
+`parse_auto_arm_time`. Only the Active 32 Duo uses the dedicated timer and schedule
+region. Other models and explicit `None` yield no requests for that region and no schedule.
+
+For `parse_partitions` and `parse_timers`, pass both `model_byte=info.model_byte` and
+`firmware=info.firmware`. On Active Full 32 firmware `"800"`, use the existing
+`partition_names` reply with its live start address for both parsers. The last four
+bytes contain the two entry and two exit delays in seconds. The overlapping fourth name
+is omitted. Other timers remain unknown. Missing or unverified Full 32 firmware yields
+no delays. Omitting the model keyword preserves the legacy Duo behavior.
 
 Every mapping in it was recovered from packet captures against real hardware and from JFL's own
 specification, and each is marked *confirmed* or *located but unconfirmed* in the source. Nothing is

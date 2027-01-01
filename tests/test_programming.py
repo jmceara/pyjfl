@@ -454,3 +454,46 @@ def test_duo_timer_layout_stays_compatible() -> None:
     assert timers.autotest_interval == 3
     assert timers.autotest_in_minutes
     assert parse_auto_arm_time(block, TIMERS_BASE, model_byte=0xA0) == (12, 34)
+
+
+def test_full32_uses_partition_reply_for_delays() -> None:
+    """Replay two synthetic programming replies with independently varying second delays."""
+    base, size = REGIONS["partition_names"]
+    assert plan_region("partition_names", model_byte=0xA6) == plan_region("partition_names")
+    for raw in (bytes([65, 72, 67, 72]), bytes([65, 79, 67, 54])):
+        data = b"\x01" + b"First".ljust(9, b"\xff") + bytes(23) + raw
+        assert len(data) == size
+        names = parse_partitions(data, base, model_byte=0xA6, firmware="800")
+        assert [p.number for p in names] == [1, 2, 3]
+        assert names[0].name == "First"
+        assert len(parse_partitions(data, base)) == 4
+        timers = parse_timers(data, base, model_byte=0xA6, firmware="800")
+        assert timers is not None
+        assert timers.entry_1_seconds == raw[0]
+        assert timers.entry_2_seconds == raw[1]
+        assert timers.exit_1_seconds == raw[2]
+        assert timers.exit_2_seconds == raw[3]
+        assert timers.open_door_minutes is None
+        assert timers.smart_zone_seconds is None
+        assert timers.ac_loss_minutes is None
+        assert timers.line_loss_minutes is None
+        assert timers.autotest_interval is None
+        assert not timers.autotest_in_minutes
+        # Even a larger read cannot establish which fields follow the delays.
+        assert parse_timers(data + bytes(9), base, model_byte=0xA6, firmware="800") == timers
+        assert parse_timers(data[:-1], base, model_byte=0xA6, firmware="800") is None
+        assert parse_timers(data, base, model_byte=0xA6, firmware="801") is None
+        assert parse_timers(data, base, model_byte=0xA6) is None
+        assert parse_timers(data, base, model_byte=0xA4, firmware="800") is None
+        assert parse_timers(data, TIMERS_BASE, model_byte=0xA6, firmware="800") is None
+
+
+def test_full32_exact_slice_and_sentinels() -> None:
+    """Preserve zero and keep the unknown marker distinct from a delay."""
+    data = bytes([0, 255, 31, 42])
+    timers = parse_timers(data, 0x0090, model_byte=0xA6, firmware="800")
+    assert timers is not None
+    assert timers.entry_1_seconds == 0
+    assert timers.entry_2_seconds is None
+    assert parse_timers(data, 0x0091, model_byte=0xA6, firmware="800") is None
+    assert parse_partitions(data, 0x0090, model_byte=0xA6, firmware="800") == []
