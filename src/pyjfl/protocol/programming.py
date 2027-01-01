@@ -872,8 +872,13 @@ def parse_holidays(data: bytes, address: int) -> list[HolidayRecord]:
 # ---------------------------------------------------------------------------------------------
 
 
+_ACTIVE_32_DUO: Final = 0xA0
+
 TIMERS_BASE: Final = 0x0120
-"""The ten timers, one byte each, in the order the programmer app lists them.
+"""The Active 32 Duo's eight delay bytes followed by the autotest byte.
+
+Only the Duo has a verified live timer region. ActiveNet export offsets are not live
+`0x44` addresses. On the Active Full 32 this region can contain text.
 
 **Confirmed 2026-08-09 by a labelled differential**: every timer was set to a distinct, recognisable
 value in ActiveNet and the write compared against the restore of the same block, so each byte is
@@ -916,14 +921,21 @@ def _timer(raw: int) -> int | None:
     return None if raw == 0xFF else raw
 
 
-def parse_timers(data: bytes, address: int) -> TimerSettings | None:
+def parse_timers(
+    data: bytes, address: int, *, model_byte: int | None = _ACTIVE_32_DUO
+) -> TimerSettings | None:
     """Decode the nine timer bytes at `TIMERS_BASE`. `None` if *data* does not cover them.
+
+    Pass the connection's model byte, or explicit `None` if unknown. Only the Active 32 Duo
+    layout is verified. Omitting the keyword preserves the original Duo decoder.
 
     Byte-for-byte confirmations, each from the value the operator typed into ActiveNet:
     `0x0120` entry 1 (45 s), `0x0121` entry 2 (90 s), `0x0122` exit 1 (55 s), `0x0123` exit 2
     (unchanged, 120 s), `0x0124` open door (7 min), `0x0125` smart zone (30 s), `0x0126` mains loss
     (2 min), `0x0127` line loss (unchanged), `0x0128` autotest (value + unit bit).
     """
+    if model_byte != _ACTIVE_32_DUO:
+        return None
     offset = TIMERS_BASE - address
     if offset < 0 or offset + 9 > len(data):
         return None
@@ -1019,8 +1031,13 @@ is the layout of the other two schedules or which byte selects the partition, be
 schedule was changed. Documented, not parsed beyond this pair."""
 
 
-def parse_auto_arm_time(data: bytes, address: int) -> tuple[int, int] | None:
+def parse_auto_arm_time(
+    data: bytes, address: int, *, model_byte: int | None = _ACTIVE_32_DUO
+) -> tuple[int, int] | None:
     """Decode the first auto-arm schedule's `HH:MM`. `None` if absent, unset or not BCD."""
+    # The schedule shares the same unverified region as the timers.
+    if model_byte != _ACTIVE_32_DUO:
+        return None
     offset = AUTO_ARM_SCHEDULE_ADDRESS - address
     if offset < 0 or offset + 2 > len(data):
         return None
@@ -1092,7 +1109,13 @@ for.
 """
 
 
-def plan_region(region: str) -> list[ReadRequest]:
-    """Return the requests that cover one named region of `REGIONS`."""
+def plan_region(region: str, *, model_byte: int | None = _ACTIVE_32_DUO) -> list[ReadRequest]:
+    """Plan a named region, skipping the timer block for unverified models.
+
+    Pass the connection's model byte or explicit `None` if unknown. Omitting the keyword
+    preserves the original Active 32 Duo plan. Other regions are unchanged.
+    """
+    if region == "timers" and model_byte != _ACTIVE_32_DUO:
+        return []
     address, length = REGIONS[region]
     return plan_read(address, length)

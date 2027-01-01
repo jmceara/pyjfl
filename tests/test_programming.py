@@ -42,8 +42,10 @@ from pyjfl.protocol import (
     build_wireless_read,
     decode,
     decode_name,
+    parse_auto_arm_time,
     parse_partitions,
     parse_pgms,
+    parse_timers,
     parse_users,
     parse_wireless,
     parse_zones,
@@ -52,6 +54,7 @@ from pyjfl.protocol import (
 )
 from pyjfl.protocol.programming import (
     REGIONS,
+    TIMERS_BASE,
     ZONE_BASE,
     PgmRecord,
     decode_pgm_duration,
@@ -427,3 +430,27 @@ def test_empty_wireless_slots_are_dropped(load_frame: Callable[[str], bytes]) ->
     assert isinstance(packet, WirelessInventory)
     assert all(0 < device.slot <= 32 for device in packet.devices)
     assert all(device.present for device in packet.devices)
+
+
+@pytest.mark.parametrize("model", [0xA6, 0xA4, 0xEE, None])
+def test_unverified_timer_layout_is_skipped(model: int | None) -> None:
+    """Even plausible bytes at the Duo addresses must not become timers on other models."""
+    block = b"TEST NAME".ljust(0x30, b" ") + bytes.fromhex("12 34")
+    assert plan_region("timers", model_byte=model) == []
+    assert plan_region("zones", model_byte=model) == plan_region("zones")
+    assert parse_timers(block, TIMERS_BASE, model_byte=model) is None
+    assert parse_auto_arm_time(block, TIMERS_BASE, model_byte=model) is None
+
+
+def test_duo_timer_layout_stays_compatible() -> None:
+    """Explicit Duo and legacy calls decode the same delay, autotest and schedule."""
+    block = bytes.fromhex("0a 14 1e 28 05 06 07 ff 83").ljust(0x30, b" ") + bytes.fromhex("12 34")
+    assert plan_region("timers", model_byte=0xA0) == plan_region("timers")
+    timers = parse_timers(block, TIMERS_BASE, model_byte=0xA0)
+    assert timers is not None
+    assert timers == parse_timers(block, TIMERS_BASE)
+    assert timers.entry_1_seconds == 10
+    assert timers.line_loss_minutes is None
+    assert timers.autotest_interval == 3
+    assert timers.autotest_in_minutes
+    assert parse_auto_arm_time(block, TIMERS_BASE, model_byte=0xA0) == (12, 34)
