@@ -780,8 +780,9 @@ _FULL32_DELAYS_BASE: Final = 0x0090
 """Live address on Active Full 32 firmware 800, inside the Duo's fourth name.
 
 Two labelled reads matched the four delays in order. Only the second entry and
-exit fields changed in the captured blocks, at offsets one and three. The read
-ended immediately after them, so there is no evidence for adjacent fields.
+exit fields changed in the captured blocks, at offsets one and three. A separate
+four-byte read verified open door and AC loss by controlled changes. Smart Zone
+matched the labelled export change and subsequent live value.
 """
 
 
@@ -898,7 +899,7 @@ def parse_holidays(data: bytes, address: int) -> list[HolidayRecord]:
 TIMERS_BASE: Final = 0x0120
 """The Active 32 Duo's eight delay bytes followed by the autotest byte.
 
-Only the Duo has a verified live timer region. ActiveNet export offsets are not live
+This address is specific to the Duo. ActiveNet export offsets are not live
 `0x44` addresses. On the Active Full 32 this region can contain text.
 
 **Confirmed 2026-08-09 by a labelled differential**: every timer was set to a distinct, recognisable
@@ -953,10 +954,12 @@ def parse_timers(
     """Decode verified fields when *data* covers the model's live address range.
 
     Supply the connection's model byte and firmware. For Active Full 32 firmware 800
-    use the partition-name read. Pass an explicit `None` for an unknown model.
+    use the partition-name reply, optionally followed by the four contiguous bytes
+    from the timer read with the same programming checksum.
+    Pass an explicit `None` for an unknown model.
     Omitting both keywords preserves the original Duo decoder at `TIMERS_BASE`.
 
-    Byte-for-byte confirmations, each from the value the operator typed into ActiveNet:
+    Duo byte-for-byte confirmations, each from the value the operator typed into ActiveNet:
     `0x0120` entry 1 (45 s), `0x0121` entry 2 (90 s), `0x0122` exit 1 (55 s), `0x0123` exit 2
     (unchanged, 120 s), `0x0124` open door (7 min), `0x0125` smart zone (30 s), `0x0126` mains loss
     (2 min), `0x0127` line loss (unchanged), `0x0128` autotest (value + unit bit).
@@ -971,9 +974,13 @@ def parse_timers(
     if offset < 0 or offset + size > len(data):
         return None
     block = data[offset : offset + size]
-    # Only the Duo has a verified contiguous tail, including the autotest unit.
-    tail = block[4:]
-    autotest = _timer(tail[4]) if tail else None
+    duo = model_byte == _ACTIVE_32_DUO
+    # On Full 32 the four-byte follow-up starts immediately after the delays.
+    # Ignore partial replies and the unidentified byte between Smart Zone and AC loss.
+    tail = block[4:] if duo else data[offset + 4 : offset + 8]
+    if not duo and len(tail) != 4:
+        tail = b""
+    autotest = _timer(tail[4]) if duo else None
     return TimerSettings(
         entry_1_seconds=_timer(block[0]),
         entry_2_seconds=_timer(block[1]),
@@ -981,8 +988,8 @@ def parse_timers(
         exit_2_seconds=_timer(block[3]),
         open_door_minutes=_timer(tail[0]) if tail else None,
         smart_zone_seconds=_timer(tail[1]) if tail else None,
-        ac_loss_minutes=_timer(tail[2]) if tail else None,
-        line_loss_minutes=_timer(tail[3]) if tail else None,
+        ac_loss_minutes=_timer(tail[2 if duo else 3]) if tail else None,
+        line_loss_minutes=_timer(tail[3]) if duo else None,
         autotest_interval=None if autotest is None else autotest & ~AUTOTEST_UNIT_MASK,
         autotest_in_minutes=bool(autotest is not None and autotest & AUTOTEST_UNIT_MASK),
     )
@@ -1143,12 +1150,16 @@ for.
 """
 
 
-def plan_region(region: str, *, model_byte: int | None = _ACTIVE_32_DUO) -> list[ReadRequest]:
+def plan_region(
+    region: str, *, model_byte: int | None = _ACTIVE_32_DUO, firmware: str | None = None
+) -> list[ReadRequest]:
     """Plan a named region, skipping the timer block for unverified models.
 
     Pass the connection's model byte or explicit `None` if unknown. Omitting the keyword
     preserves the original Active 32 Duo plan. Other regions are unchanged.
     """
+    if region == "timers" and _has_full32_delays(model_byte, firmware):
+        return plan_read(_FULL32_DELAYS_BASE + 4, 4)
     if region == "timers" and model_byte != _ACTIVE_32_DUO:
         return []
     address, length = REGIONS[region]

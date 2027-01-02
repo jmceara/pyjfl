@@ -479,8 +479,10 @@ def test_full32_uses_partition_reply_for_delays() -> None:
         assert timers.line_loss_minutes is None
         assert timers.autotest_interval is None
         assert not timers.autotest_in_minutes
-        # Even a larger read cannot establish which fields follow the delays.
-        assert parse_timers(data + bytes(9), base, model_byte=0xA6, firmware="800") == timers
+        for length in range(1, 4):
+            assert (
+                parse_timers(data + bytes(length), base, model_byte=0xA6, firmware="800") == timers
+            )
         assert parse_timers(data[:-1], base, model_byte=0xA6, firmware="800") is None
         assert parse_timers(data, base, model_byte=0xA6, firmware="801") is None
         assert parse_timers(data, base, model_byte=0xA6) is None
@@ -497,3 +499,22 @@ def test_full32_exact_slice_and_sentinels() -> None:
     assert timers.entry_2_seconds is None
     assert parse_timers(data, 0x0091, model_byte=0xA6, firmware="800") is None
     assert parse_partitions(data, 0x0090, model_byte=0xA6, firmware="800") == []
+
+
+def test_full32_timer_extension() -> None:
+    """Only request the verified four-byte extension on the observed firmware."""
+    (request,) = plan_region("timers", model_byte=0xA6, firmware="800")
+    assert (request.address, request.count) == (0x0094, 4)
+    assert not plan_region("timers", model_byte=0xA6, firmware="801")
+    assert not plan_region("timers", model_byte=None, firmware="800")
+    assert plan_region("timers", model_byte=0xA0, firmware="800") == plan_region("timers")
+    for door, smart, other, ac in ((11, 82, 91, 13), (14, 87, 91, 16), (14, 87, 19, 16)):
+        data = bytes([65, 79, 67, 54, door, smart, other, ac, 88])
+        timers = parse_timers(data, 0x0090, model_byte=0xA6, firmware="800")
+        assert timers is not None
+        assert timers.open_door_minutes == door
+        assert timers.smart_zone_seconds == smart
+        assert timers.ac_loss_minutes == ac
+        assert timers.line_loss_minutes is None
+        assert timers.autotest_interval is None
+        assert not timers.autotest_in_minutes
