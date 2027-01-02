@@ -42,8 +42,10 @@ from pyjfl.protocol import (
     build_wireless_read,
     decode,
     decode_name,
+    parse_auto_arm_time,
     parse_partitions,
     parse_pgms,
+    parse_timers,
     parse_users,
     parse_wireless,
     parse_zones,
@@ -52,6 +54,7 @@ from pyjfl.protocol import (
 )
 from pyjfl.protocol.programming import (
     REGIONS,
+    TIMERS_BASE,
     ZONE_BASE,
     PgmRecord,
     decode_pgm_duration,
@@ -427,3 +430,91 @@ def test_empty_wireless_slots_are_dropped(load_frame: Callable[[str], bytes]) ->
     assert isinstance(packet, WirelessInventory)
     assert all(0 < device.slot <= 32 for device in packet.devices)
     assert all(device.present for device in packet.devices)
+
+
+@pytest.mark.parametrize("model", [0xA6, 0xA4, 0xEE, None])
+def test_unverified_timer_layout_is_skipped(model: int | None) -> None:
+    """Even plausible bytes at the Duo addresses must not become timers on other models."""
+    block = b"TEST NAME".ljust(0x30, b" ") + bytes.fromhex("12 34")
+    assert plan_region("timers", model_byte=model) == []
+    assert plan_region("zones", model_byte=model) == plan_region("zones")
+    assert parse_timers(block, TIMERS_BASE, model_byte=model) is None
+    assert parse_auto_arm_time(block, TIMERS_BASE, model_byte=model) is None
+
+
+def test_duo_timer_layout_stays_compatible() -> None:
+    """Explicit Duo and legacy calls decode the same delay, autotest and schedule."""
+    block = bytes.fromhex("0a 14 1e 28 05 06 07 ff 83").ljust(0x30, b" ") + bytes.fromhex("12 34")
+    assert plan_region("timers", model_byte=0xA0) == plan_region("timers")
+    timers = parse_timers(block, TIMERS_BASE, model_byte=0xA0)
+    assert timers is not None
+    assert timers == parse_timers(block, TIMERS_BASE)
+    assert timers.entry_1_seconds == 10
+    assert timers.line_loss_minutes is None
+    assert timers.autotest_interval == 3
+    assert timers.autotest_in_minutes
+    assert parse_auto_arm_time(block, TIMERS_BASE, model_byte=0xA0) == (12, 34)
+
+
+def test_full32_uses_partition_reply_for_delays() -> None:
+    """Replay two synthetic programming replies with independently varying second delays."""
+    base, size = REGIONS["partition_names"]
+    assert plan_region("partition_names", model_byte=0xA6) == plan_region("partition_names")
+    for raw in (bytes([65, 72, 67, 72]), bytes([65, 79, 67, 54])):
+        data = b"\x01" + b"First".ljust(9, b"\xff") + bytes(23) + raw
+        assert len(data) == size
+        names = parse_partitions(data, base, model_byte=0xA6, firmware="800")
+        assert [p.number for p in names] == [1, 2, 3]
+        assert names[0].name == "First"
+        assert len(parse_partitions(data, base)) == 4
+        timers = parse_timers(data, base, model_byte=0xA6, firmware="800")
+        assert timers is not None
+        assert timers.entry_1_seconds == raw[0]
+        assert timers.entry_2_seconds == raw[1]
+        assert timers.exit_1_seconds == raw[2]
+        assert timers.exit_2_seconds == raw[3]
+        assert timers.open_door_minutes is None
+        assert timers.smart_zone_seconds is None
+        assert timers.ac_loss_minutes is None
+        assert timers.line_loss_minutes is None
+        assert timers.autotest_interval is None
+        assert not timers.autotest_in_minutes
+        for length in range(1, 4):
+            assert (
+                parse_timers(data + bytes(length), base, model_byte=0xA6, firmware="800") == timers
+            )
+        assert parse_timers(data[:-1], base, model_byte=0xA6, firmware="800") is None
+        assert parse_timers(data, base, model_byte=0xA6, firmware="801") is None
+        assert parse_timers(data, base, model_byte=0xA6) is None
+        assert parse_timers(data, base, model_byte=0xA4, firmware="800") is None
+        assert parse_timers(data, TIMERS_BASE, model_byte=0xA6, firmware="800") is None
+
+
+def test_full32_exact_slice_and_sentinels() -> None:
+    """Preserve zero and keep the unknown marker distinct from a delay."""
+    data = bytes([0, 255, 31, 42])
+    timers = parse_timers(data, 0x0090, model_byte=0xA6, firmware="800")
+    assert timers is not None
+    assert timers.entry_1_seconds == 0
+    assert timers.entry_2_seconds is None
+    assert parse_timers(data, 0x0091, model_byte=0xA6, firmware="800") is None
+    assert parse_partitions(data, 0x0090, model_byte=0xA6, firmware="800") == []
+
+
+def test_full32_timer_extension() -> None:
+    """Only request the verified four-byte extension on the observed firmware."""
+    (request,) = plan_region("timers", model_byte=0xA6, firmware="800")
+    assert (request.address, request.count) == (0x0094, 4)
+    assert not plan_region("timers", model_byte=0xA6, firmware="801")
+    assert not plan_region("timers", model_byte=None, firmware="800")
+    assert plan_region("timers", model_byte=0xA0, firmware="800") == plan_region("timers")
+    for door, smart, other, ac in ((11, 82, 91, 13), (14, 87, 91, 16), (14, 87, 19, 16)):
+        data = bytes([65, 79, 67, 54, door, smart, other, ac, 88])
+        timers = parse_timers(data, 0x0090, model_byte=0xA6, firmware="800")
+        assert timers is not None
+        assert timers.open_door_minutes == door
+        assert timers.smart_zone_seconds == smart
+        assert timers.ac_loss_minutes == ac
+        assert timers.line_loss_minutes is None
+        assert timers.autotest_interval is None
+        assert not timers.autotest_in_minutes
